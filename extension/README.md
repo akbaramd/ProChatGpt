@@ -1,4 +1,4 @@
-# ChatGPT Auto-Continue 0.4.8 (Firefox)
+# ChatGPT Auto-Continue 0.4.11 (Firefox)
 
 Per-conversation follow-up automation via the ordinary ChatGPT page UI. Each saved chat has its own Enabled state, follow-up text, delay, send cap, and draft-handling policy. Multiple chats can run in separate tabs; a Web Lock prevents two tabs of the same chat from sending concurrently.
 
@@ -14,6 +14,10 @@ Open each saved conversation (`/c/... ` or `/g/.../c/...`) and enable it individ
 - Web Locks requests have independent attempt tokens. A delayed callback from another conversation cannot release the current owner's lock; pending attempts expire after 20 seconds and are retried with bounded cooldown.
 - Synchronous and asynchronous Web Locks failures are caught and logged without leaving the extension permanently pending.
 - Browser tests now explicitly await asynchronous predicates to avoid false-positive success before storage and trace updates settle.
+
+## Long messages
+
+Both settings surfaces accept multiline messages without an extension-imposed character cap. The full editable DOM is checked independently of viewport layout. Expanded editors are scrolled to their end, form-associated Send controls can be outside the form, and long inputs get additional bounded settling time. A pre-click exception rolls back its own receipt. ChatGPT service limits still apply.
 
 ## Draft handling
 

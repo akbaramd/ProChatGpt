@@ -70,3 +70,13 @@ test('draft planning is idempotent across repeated ticks, reloads and unicode te
   }
  }
 });
+
+test('append does not duplicate prepared continuation after paragraph normalization',()=>{
+ const msg='ادامه بده';
+ for(const draft of ['Notes\n'+msg,'Notes\n\n\n'+msg,'Notes '+msg]){
+  const result=s.planDraft(draft,msg,'append');
+  assert.equal(result.action,'reuse');
+  assert.equal(result.text,draft);
+ }
+ assert.equal(s.planDraft('Notes '+msg+' extra',msg,'append').action,'append');
+});

@@ -69,7 +69,7 @@
         <div class="head"><h2>Auto-Continue</h2><button type="button" class="close" id="close" aria-label="Close settings">×</button></div>
         <p class="intro">Automatic follow-up for the selected ChatGPT conversation.</p>
         <label class="row">Enabled <input type="checkbox" id="enabled" data-testid="continue-enabled"></label>
-        <label class="field"><span>Message</span><textarea id="message" dir="auto" maxlength="12000" data-testid="continue-message"></textarea></label>
+        <label class="field"><span>Message</span><textarea id="message" dir="auto" data-testid="continue-message"></textarea></label>
         <label class="field"><span>If the composer contains a draft</span><select id="draftMode" data-testid="continue-draft-mode"><option value="append">Append follow-up and send (default)</option><option value="replace">Clear draft, send only follow-up</option><option value="preserve">Keep draft, pause sending</option></select></label>
         <div class="numbers">
           <label class="field"><span>Delay (seconds)</span><input type="number" id="delaySeconds" min="0" max="3600" data-testid="continue-delay"></label>

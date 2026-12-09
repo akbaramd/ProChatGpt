@@ -11,16 +11,17 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
   stuckProgressAfterStop=false,initialReceipt=null,oldError=false,maxed=false,domVariant=null,urlVariant=null,enableIncident=false,
   remountEditor=false,remountEmptyEditor=false,remountSend=false,delayedSend=false,
   timeoutError=false,staleInProgressNoStop=false,initialDraft='',draftMode='append',
-  delayInitialWebLock=false,throwFirstWebLock=false}={}){
+  delayInitialWebLock=false,throwFirstWebLock=false,normalizeInsertedBreaks=false,holdSendMs=0,message='ادامه بده',
+  scrollComposer=false,throwBeforeClick=false}={}){
   const browser=await chromium.launch({channel:'msedge',headless:true,chromiumSandbox:true});
   const context=await browser.newContext();
-  await context.addInitScript(({maxSends,delaySeconds,targetConversation,initialReceipt,draftMode})=>{
+  await context.addInitScript(({maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message})=>{
     window.__autoState=JSON.parse(localStorage.getItem('__fixtureStore')||'null')||{
-      enabled:true,message:'ادامه بده',delaySeconds,maxSends,targetConversation,draftMode,
+      enabled:true,message,delaySeconds,maxSends,targetConversation,draftMode,
       autoContinueReceipt:initialReceipt,autoContinueRunId:null,
       logs:[],metrics:{}
     };
-    window.__autoState['autoContinue:conversation:/c/12345678-1234-1234-1234-123456789abc'] ||= {enabled:true,message:'ادامه بده',delaySeconds,maxSends,autoContinueRunId:null,draftMode};
+    window.__autoState['autoContinue:conversation:/c/12345678-1234-1234-1234-123456789abc'] ||= {enabled:true,message,delaySeconds,maxSends,autoContinueRunId:null,draftMode};
     window.__autoState['autoContinue:conversation:/c/12345678-1234-1234-1234-123456789abc:receipt'] ??=initialReceipt;
     const listeners=new Set();
     window.browser={
@@ -38,7 +39,7 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
         onChanged:{addListener(fn){listeners.add(fn)}}
       }
     };
-  },{maxSends,delaySeconds,targetConversation,initialReceipt,draftMode});
+  },{maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message});
   await context.route('https://chatgpt.com/**',route=>route.fulfill({
     status:200,contentType:'text/html; charset=utf-8',
     body:`<!doctype html><html><body>
@@ -55,9 +56,11 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
           ${error?`<div role="alert" id="delivery-error"><span>${timeoutError?'Message delivery timed out. Please try again.':'Error in input stream'}</span><div class="flex gap-2 shrink-0 mt-2 min-w-fit"><button type="button" class="no-drag cursor-interaction rounded-full border px-2 py-0.5" id="retry" onclick="recover()">Retry</button></div></div>`:''}
           ${maxed?'<div role="alert" id="max-warning">You have reached the maximum length for this conversation, but you can keep talking by starting a new chat.</div>':''}
         </div>
+        ${scrollComposer?'<form id="expanded-form" onsubmit="return false">':''}
         <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Ask ChatGPT"
-          style="width:600px;min-height:35px;border:1px solid #ddd;white-space:pre-wrap"></div>
-        <button data-testid="send-button" id="send" disabled onclick="send()">Send</button>
+          style="width:600px;min-height:35px;border:1px solid #ddd;white-space:pre-wrap;${scrollComposer?'max-height:90px;overflow:auto;':''}"></div>
+        ${scrollComposer?'<button data-testid="send-button" style="display:none" type="button">Old Send</button></form>':''}
+        <button data-testid="send-button" id="send" ${scrollComposer?'form="expanded-form" type="button"':''} disabled onclick="window.send()">Send</button>
       </main>
       <script>
       window.__sent=JSON.parse(localStorage.getItem('__fixtureSent')||'[]');
@@ -68,9 +71,44 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
       let editor=document.getElementById('prompt-textarea');
       let button=document.getElementById('send');
       let editorRemounted=false,sendRemounted=false;
+      const renderedText=()=>Object.getOwnPropertyDescriptor(HTMLElement.prototype,'innerText').get.call(editor);
+      if(${scrollComposer}){
+        Object.defineProperty(editor,'innerText',{get:()=>renderedText().slice(0,80)});
+        editor.addEventListener('scroll',()=>{
+          if(editor.scrollTop>=editor.scrollHeight-editor.clientHeight-2)
+            button.disabled=false;
+        });
+      }
+      if(${throwBeforeClick}){
+        const originalFocus=editor.focus.bind(editor);
+        editor.focus=(...args)=>{
+          if(!window.__focusThrew){window.__focusThrew=true;throw Error('temporary focus failure');}
+          return originalFocus(...args);
+        };
+      }
       function onEditorInput(){
-        button.disabled=!(editor.innerText||editor.textContent||'').trim();
+        button.disabled=!(renderedText()||editor.textContent||'').trim();
+        if(${scrollComposer}){
+          editor.scrollTop=0;
+          button.disabled=editor.scrollHeight>editor.clientHeight+1;
+        }
+        if(${holdSendMs}>0 && !window.__holdSendStarted){
+          window.__holdSendStarted=true;
+          window.__holdSendReleased=false;
+          setTimeout(()=>{
+            window.__holdSendReleased=true;
+            button.disabled=false;
+          },${holdSendMs});
+        }
+        if(${holdSendMs}>0 && !window.__holdSendReleased)
+          button.disabled=true;
         button.style.display=document.getElementById('stale-stop')?'none':'';
+        if(${normalizeInsertedBreaks} && !window.__normalizedInsertedBreaks &&
+           (editor.innerText||editor.textContent||'').includes(window.__autoState.message) &&
+           (editor.innerText||editor.textContent||'').startsWith('A user draft')){
+          window.__normalizedInsertedBreaks=true;
+          editor.textContent='A user draft\\n\\n\\n'+window.__autoState.message;
+        }
         if(${delayedSend}){
           button.setAttribute('aria-disabled','true');
           setTimeout(()=>button.removeAttribute('aria-disabled'),750);
@@ -98,7 +136,7 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
       if(document.getElementById('stale-stop'))button.style.display='none';
       function send(){
         if(button.disabled)return;
-        const text=(editor.innerText||editor.textContent||'').trim();
+        const text=(renderedText()||editor.textContent||'').trim();
         window.__sent.push(text);
         localStorage.setItem('__fixtureSent',JSON.stringify(window.__sent));
         const transcript=document.getElementById('transcript');
@@ -826,5 +864,75 @@ test('synchronous Web Locks failure recovers without a permanent pending state',
   assert.ok(events.some(e=>e.event==='leader-error'));
   assert.ok(events.some(e=>e.event==='leader-acquired'));
   assert.deepEqual(await page.evaluate(()=>window.__sent),[]);
+ }finally{await browser.close();}
+});
+
+test('normalizes paragraph breaks in the browser without losing or repeating Send',async()=>{
+ const {browser,page}=await fixture({
+  initialDraft:'A user draft',draftMode:'append',maxSends:1,normalizeInsertedBreaks:true
+ });
+ try{
+  await waitFor(page,()=>window.__sent.length===1,29000);
+  const sent=(await page.evaluate(()=>window.__sent))[0];
+  assert.match(sent,/^A user draft\s+ادامه بده$/);
+  assert.equal((sent.match(/ادامه بده/g)||[]).length,1);
+  const traces=await page.evaluate(()=>window.AutoContinueTrace.readAll(browser.storage.local));
+  assert.ok(traces.events.some(e=>e.event==='composer-break-normalized'));
+  assert.ok(!traces.events.some(e=>e.event==='send-not-clicked'));
+  await page.waitForTimeout(1600);
+  assert.equal(await page.evaluate(()=>window.__sent.length),1);
+ }finally{await browser.close();}
+});
+
+test('preserve mode retries an extension-owned prepared draft when Send becomes available',async()=>{
+ const {browser,page}=await fixture({draftMode:'preserve',maxSends:1,holdSendMs:10200});
+ try{
+  await waitFor(page,async()=>{
+    const events=(await window.AutoContinueTrace.readAll(browser.storage.local)).events;
+    return events.some(e=>e.event==='send-not-clicked'&&
+      e.reason==='send-button-disabled');
+  },25000);
+  assert.equal(await page.evaluate(()=>window.__sent.length),0);
+  assert.equal((await page.locator('#prompt-textarea').innerText()).trim(),'ادامه بده');
+  await waitFor(page,()=>window.__sent.length===1,38000);
+  const events=await page.evaluate(async()=>
+    (await window.AutoContinueTrace.readAll(browser.storage.local)).events);
+  assert.equal(events.filter(e=>e.event==='send-clicked').length,1);
+  assert.equal(events.filter(e=>e.event==='send-not-clicked').length,1);
+  assert.deepEqual(await page.evaluate(()=>window.__sent),['ادامه بده']);
+ }finally{await browser.close();}
+});
+
+test('human edit invalidates prepared draft and preserve mode never sends it',async()=>{
+ const {browser,page}=await fixture({draftMode:'preserve',maxSends:1,holdSendMs:11000});
+ try{
+  await waitFor(page,()=>document.getElementById('prompt-textarea').innerText.trim()==='ادامه بده',17000);
+  await page.locator('#prompt-textarea').fill('My private draft');
+  await waitFor(page,async()=>{
+    const events=(await window.AutoContinueTrace.readAll(browser.storage.local)).events;
+    return events.some(e=>e.event==='prepared-draft-invalidated');
+  },10000);
+  await page.waitForTimeout(12000);
+  assert.deepEqual(await page.evaluate(()=>window.__sent),[]);
+  assert.equal((await page.locator('#prompt-textarea').innerText()).trim(),'My private draft');
+ }finally{await browser.close();}
+});
+test('three large multiline follow-ups survive scrollable composer and external Send',async()=>{
+ const message=Array.from({length:220},(_,i)=>'Line '+i+' | '+('متن ادامه‌دار and exact text '.repeat(5)).trim()).join('\n');
+ assert.ok(message.length>12000);
+ const {browser,page}=await fixture({message,scrollComposer:true,maxSends:3});
+ try{
+  await waitFor(page,()=>window.__sent.length===3,48000);
+  assert.deepEqual(await page.evaluate(()=>window.__sent),[message,message,message]);
+  assert.equal(await page.locator('[data-chatgpt-search-unit-key$=":user"]').count(),3);
+  assert.equal(await page.evaluate(()=>window.__loads),1);
+ }finally{await browser.close();}
+});
+test('pre-click exception rolls back receipt and retries the same completed response',async()=>{
+ const {browser,page}=await fixture({throwBeforeClick:true,maxSends:1});
+ try{
+  await waitFor(page,()=>window.__focusThrew===true,18000);
+  await waitFor(page,()=>window.__sent.length===1,42000);
+  assert.deepEqual(await page.evaluate(()=>window.__sent),['ادامه بده']);
  }finally{await browser.close();}
 });

@@ -9,7 +9,7 @@
     'enabled','leader','visible','online','generating','completed','errorBanner',
     'retryAvailable','rateLimited','interrupted','conversationMaxed','hasStopButton',
     'hasEditor','sendReady','composerEmpty','blocked','awaitingResponse','sentPending',
-    'sends','faultPhase','faultType','reloads','stopAttempts','retryAttempts','dueInMs','responseWaitMs','tickMs','attempt','elapsedMs','errorCode','source'
+    'sends','originalLength','expectedLength','actualLength','faultPhase','faultType','reloads','stopAttempts','retryAttempts','dueInMs','responseWaitMs','tickMs','attempt','elapsedMs','errorCode','source'
   ]);
   function clean(fields){
     const safe={};

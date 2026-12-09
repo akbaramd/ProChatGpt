@@ -268,3 +268,28 @@ test('in-page draft mode is selectable and persisted',async()=>{
    ?.draftMode==='replace');
  }finally{await browser.close();}
 });
+test('large multiline text persists without truncation in both settings surfaces',async()=>{
+ const {browser,page}=await start();
+ const message=Array.from({length:220},(_,i)=>'Line '+i+' '+('متن ادامه‌دار and exact text '.repeat(5)).trim()).join('\n');
+ assert.ok(message.length>12000);
+ try{
+  await page.locator('#message').fill(message);
+  await page.locator('#message').dispatchEvent('change');
+  await page.waitForFunction(expected=>JSON.parse(localStorage.getItem('test-popup-storage')||'{}')['autoContinue:conversation:/c/12345678-1234-1234-1234-123456789abc']?.message===expected,message);
+  await page.reload();
+  await page.waitForFunction(expected=>document.querySelector('#message').value===expected,message);
+  await page.addScriptTag({path:path.join(extension,'in-page-ui.js')});
+  await page.evaluate(()=>window.__ui=ContinueInPageUI.create({
+   storage:browser.storage.local,
+   onSaved:values=>ContinueConversationSettings.save(browser.storage.local,'/c/12345678-1234-1234-1234-123456789abc',values)
+  }));
+  const host=page.locator('#chatdesk-auto-continue-controls');
+  await host.evaluate(el=>el.shadowRoot.getElementById('launcher').click());
+  const textarea=host.locator('#message');
+  assert.equal(await textarea.getAttribute('maxlength'),null);
+  const updated=message+'\nLast line';
+  await textarea.fill(updated);
+  await host.locator('#save').click();
+  await page.waitForFunction(expected=>JSON.parse(localStorage.getItem('test-popup-storage')||'{}')['autoContinue:conversation:/c/12345678-1234-1234-1234-123456789abc']?.message===expected,updated);
+ }finally{await browser.close();}
+});

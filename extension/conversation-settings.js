@@ -33,7 +33,11 @@
     if(mode==='replace')return {text:message,action:'replace'};
     // Idempotence across failed pre-click attempts and browser remounts:
     // a prepared draft is never suffixed twice with the same continuation.
-    if(draft.endsWith('\n'+message))return {text:draft,action:'reuse'};
+    // Do not append twice after an editor normalizes paragraph boundaries.
+    if(draft.endsWith(message) &&
+       (draft.length===message.length ||
+        /\s/.test(draft[draft.length-message.length-1])))
+      return {text:draft,action:'reuse'};
     return {text:draft+'\n\n'+message,action:'append'};
   }
   const freshRun=()=>String(Date.now())+'-'+Math.random().toString(36).slice(2);

@@ -18,6 +18,32 @@
   const traceEvent=(event,fields)=>trace?.append(event,{chat:shortChat(),...fields});
   let busy=false;
   let activeSubmission=null;
+  // Never persist or log the draft. This memory proves the extension wrote it.
+  let preparedComposer=null,writingComposer=false;
+  function preparedMatches(){
+    const p=preparedComposer,editor=core.composerEditor(document);
+    const last=core.lastVisibleTurn(document);
+    if(!p)return false;
+    if(!editor || p.path!==currentConversation() ||
+       p.runId!==(cfg.autoContinueRunId||'legacy') ||
+       p.mode!==cfg.draftMode ||
+       p.message!==(cfg.message||DEFAULTS.message).trim() ||
+       last?.role!=='assistant' || last.key!==p.sourceKey ||
+       !core.sameComposerWhitespace(editableText(editor),p.expected)){
+      preparedComposer=null;
+      return false;
+    }
+    return true;
+  }
+  document.addEventListener('beforeinput',event=>{
+    if(!writingComposer && event.isTrusted && preparedComposer){
+      const editor=core.composerEditor(document);
+      if(editor && (event.target===editor || editor.contains(event.target))){
+        preparedComposer=null;
+        traceEvent('prepared-draft-invalidated',{reason:'user-edited'});
+      }
+    }
+  },true);
   let lastUrl=location.href;
   let lastReceipt=null;
   let lastHeartbeat=0;
@@ -185,6 +211,7 @@
       relinquishLeader();
       state=core.initialState();
       activeSubmission=null;
+      preparedComposer=null;
     }else if(!previous.enabled || previous.autoContinueRunId!==cfg.autoContinueRunId){
       if((previous.autoContinueRunId||'legacy')!==
          (cfg.autoContinueRunId||'legacy'))incidentState=null;
@@ -213,6 +240,7 @@
       cfg={...DEFAULTS};
       state=core.initialState();
       activeSubmission=null;
+      preparedComposer=null;
       lastReceipt=null;
       incidentState=null;incidentReady=false;incidentLastStatus=null;
       candidateAnswer={key:null,text:null,changedAt:0};
@@ -295,12 +323,13 @@
     const expected=core.normalizeComposerText(text);
     if(prior===expected)return true;
     const append=Boolean(prior && expected.startsWith(prior+'\n'));
-    editor.focus();
+    editor.focus({preventScroll:true});
     if(editor.isContentEditable){
       const range=document.createRange();
       range.selectNodeContents(editor);
       if(append)range.collapse(false);
       const selection=window.getSelection();
+      if(!selection)return false;
       selection.removeAllRanges();
       selection.addRange(range);
       // In contenteditable, inserting a single newline at the end creates
@@ -367,17 +396,30 @@
     editor=core.composerEditor(document);
     if(!editor)return fail('composer-missing');
     const original=editableText(editor);
-    const plan=settings.planDraft(original,text,submission.draftMode);
+    const owned=preparedMatches() &&
+      preparedComposer.sourceKey===submission.sourceKey;
+    const plan=owned?{text:preparedComposer.rawText,action:'reuse-prepared'}:
+      settings.planDraft(original,text,submission.draftMode);
     if(plan.text==null)return fail(plan.action);
     const expected=core.normalizeComposerText(plan.text);
     submission.draftPlan=plan.action;
     traceEvent('composer-prepared',{action:plan.action,
       originalLength:original.length,expectedLength:expected.length});
-    if(original!==expected)setComposerText(editor,plan.text,original);
+    if(original!==expected && !owned){
+      preparedComposer={path:submission.path,runId:cfg.autoContinueRunId||'legacy',
+        mode:submission.draftMode,message:text,sourceKey:submission.sourceKey,expected,rawText:plan.text};
+      writingComposer=true;
+      try{setComposerText(editor,plan.text,original);}
+      finally{writingComposer=false;}
+    }
+    const matchesExpected=value=>core.sameComposerText(value,expected) ||
+      (preparedMatches() && core.sameComposerWhitespace(value,expected));
     // React/Lexical may replace the composer during insertion. Never send
     // text that differs from the one prepared for this submission.
-    const deadline=Date.now()+8000;
+    const longInput=expected.length>=4000 || expected.split('\n').length>=12;
+    const deadline=Date.now()+(longInput?20000:8000);
     let repairs=0,noticeAt=Date.now()+1200,reason='send-ui-timeout';
+    let mismatchSince=0;
     while(Date.now()<deadline){
       const legacyRecovered=!incidentPolicy && state.interruptionDismissed;
       const incidentRecovered=Boolean(incidentPolicy &&
@@ -400,28 +442,53 @@
       editor=core.composerEditor(document);
       if(!editor){reason='composer-missing';await sleep(100);continue;}
       const actual=editableText(editor);
-      if(actual!==expected){
-        // Repair an empty replacement editor or one that still has exactly
-        // the original draft. Another mutation may be new user input.
-        if(actual && actual!==original)return fail('composer-text-mismatch');
+      if(!matchesExpected(actual)){
+        // React/Lexical may rewrite the composer immediately after input.
+        // Never overwrite or send changed content.
+        if(actual && actual!==original){
+          mismatchSince ||= Date.now();
+          if(Date.now()-mismatchSince<900){
+            await sleep(100);
+            continue;
+          }
+          traceEvent('composer-mismatch',{phase:'before-click',
+            originalLength:original.length,expectedLength:expected.length,
+            actualLength:actual.length});
+          return fail('composer-text-mismatch');
+        }
+        mismatchSince=0;
         if(repairs<2){
           repairs++;
-          setComposerText(editor,plan.text,actual);
+          writingComposer=true;
+          try{setComposerText(editor,plan.text,actual);}
+          finally{writingComposer=false;}
         }
         reason='composer-not-synchronized';
         await sleep(120);
         continue;
+      }
+      mismatchSince=0;
+      if(actual!==expected && !submission.breakNormalizedLogged){
+        submission.breakNormalizedLogged=true;
+        traceEvent('composer-break-normalized',{phase:'before-click',
+          expectedLength:expected.length,actualLength:actual.length});
+      }
+      // Scroll the editable element, not the conversation history.
+      if(editor.scrollHeight>editor.clientHeight+1 &&
+         editor.scrollTop<editor.scrollHeight-editor.clientHeight-1){
+        editor.scrollTop=editor.scrollHeight;
       }
       const btn=core.sendButton(document);
       if(btn && !btn.disabled &&
          btn.getAttribute('aria-disabled')!=='true' &&
          btn.isConnected!==false && btn.getClientRects().length){
         // Revalidate the active editor immediately before the one permitted click.
-        if(editableText(core.composerEditor(document))!==expected){
+        if(core.sendButton(document)!==btn || !matchesExpected(editableText(core.composerEditor(document)))){
           reason='composer-remounted-before-click';await sleep(100);continue;
         }
         // Mark possible delivery before calling an event handler that can throw.
         submission.clickAttempted=true;
+        preparedComposer=null;
         btn.click();
         submission.clickSucceeded=true;
         return true;
@@ -466,12 +533,22 @@
     const submission=activeSubmission;
     const stillHere=()=>currentConversation()===submission.path &&
       configuredPath===submission.path && activeSubmission===submission;
-    let clicked=false;
+    let clicked=false,receipt=null,previousReceipt=null;
+    const rollbackUnclicked=async()=>{
+      if(!receipt || !stillHere() || !isLeader)return;
+      const key=settings.receiptKey(submission.path);
+      const saved=(await browser.storage.local.get({[key]:null}))[key];
+      if(stillHere() && isLeader && saved?.assistantKey===receipt.assistantKey &&
+         saved?.at===receipt.at && saved?.runId===receipt.runId){
+        await browser.storage.local.set({[key]:previousReceipt});
+        if(stillHere())lastReceipt=previousReceipt;
+      }
+    };
     try{
       // Persist before sending so a crash after the click does not repeat it.
       if(!submission.sourceKey)throw Error('No assistant turn to continue');
-      const previousReceipt=lastReceipt;
-      const receipt={
+      previousReceipt=lastReceipt;
+      receipt={
         conversation:submission.path,
         assistantKey:submission.sourceKey,
         runId:cfg.autoContinueRunId||'legacy',
@@ -486,15 +563,8 @@
         // Do not overwrite a receipt written by a newly elected tab.
         // When navigation released our lock, leave the prepared receipt
         // (fail closed) rather than racing another sender.
-        if(stillHere() && isLeader){
-          const key=settings.receiptKey(submission.path);
-          const saved=(await browser.storage.local.get({[key]:null}))[key];
-          if(saved?.assistantKey===receipt.assistantKey &&
-             saved?.at===receipt.at && saved?.runId===receipt.runId){
-            await browser.storage.local.set({[key]:previousReceipt});
-            lastReceipt=previousReceipt;
-          }
-        }else traceEvent('submission-abandoned',{phase:'navigation'});
+        if(stillHere() && isLeader)await rollbackUnclicked();
+        else traceEvent('submission-abandoned',{phase:'navigation'});
         // No click happened, so we can retry the prepared message later.
         // Never re-submit once the first-party Send button was clicked.
         if(stillHere())state={...state,sentPending:false,verifyAt:null,
@@ -526,6 +596,8 @@
         traceEvent('send-exception',{phase:'after-click',errorCode:e?.name||'exception'});
         ui?.updateStatus('Send clicked but follow-up confirmation is uncertain');
       }else{
+        try{await rollbackUnclicked();}
+        catch{traceEvent('receipt-rollback-failed',{phase:'before-click'});}
         if(stillHere())state={...state,sentPending:false,verifyAt:null,
           sends:Math.max(0,state.sends-1),blocked:false,dueAt:Date.now()+15000};
         traceEvent('send-exception',{phase:'before-click',errorCode:e?.name||'exception'});
@@ -808,7 +880,7 @@
     // A failed attempt can leave the exact configured message as a draft.
     // Reuse only that exact match, without changing any other user draft.
     const editor=core.composerEditor(document);
-    if(editor && editableText(editor)===(cfg.message||'ادامه بده').trim())
+    if(editor && (preparedMatches() || editableText(editor)===(cfg.message||'ادامه بده').trim()))
       obs.composerEmpty=true;
     if(handleIncident(obs))return;
     const result=core.decide(state,obs,runtimeCfg(),Date.now());

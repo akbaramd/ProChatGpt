@@ -114,10 +114,50 @@
     return String(value||'').replace(/[\u200b-\u200d\u2060\ufeff]/g,'')
       .replace(/\u00a0/g,' ').replace(/\r\n?/g,'\n').trim();
   }
+  // Rich-text editors serialize a paragraph as one or several line breaks.
+  // Never consider changed words or inline spaces equivalent.
+  function sameComposerText(actual,expected) {
+    const normalized=value=>normalizeComposerText(value)
+      .replace(/[ \t]*\n(?:[ \t]*\n)*[ \t]*/g,'\n');
+    return normalized(actual)===normalized(expected);
+  }
+  // Paste may change line/space layout. Use only with extension-owned input.
+  function sameComposerWhitespace(actual,expected) {
+    const left=normalizeComposerText(actual),right=normalizeComposerText(expected);
+    if(left.includes(String.fromCharCode(96,96,96)) ||
+       right.includes(String.fromCharCode(96,96,96)) ||
+       left.includes('~~~') || right.includes('~~~'))
+      return sameComposerText(left,right);
+    return left.replace(/\s+/gu,' ')===right.replace(/\s+/gu,' ');
+  }
+  // Read the complete editable DOM, independent of scroll and soft wrapping.
+  function structuralEditorText(editor) {
+    if(!editor?.childNodes)return null;
+    const chunks=[];
+    const block=/^(?:P|DIV|LI|PRE|BLOCKQUOTE|H[1-6]|UL|OL|SECTION)$/;
+    const endLine=()=>{if(chunks.length && !chunks.at(-1).endsWith('\n'))chunks.push('\n');};
+    function visit(node){
+      if(node.nodeType===3){chunks.push(node.nodeValue||'');return;}
+      if(node.nodeType!==1)return;
+      if(node.tagName==='BR'){chunks.push('\n');return;}
+      const isBlock=block.test(node.tagName||'');
+      if(isBlock)endLine();
+      const start=chunks.length;
+      for(const child of node.childNodes||[])visit(child);
+      if(isBlock){
+        if(chunks.length===start)chunks.push('\n');
+        else endLine();
+      }
+    }
+    for(const child of editor.childNodes)visit(child);
+    return normalizeComposerText(chunks.join(''));
+  }
   function editorText(editor) {
     if(!editor)return '';
     if(/^(TEXTAREA|INPUT)$/.test(editor.tagName||''))
       return normalizeComposerText(editor.value);
+    const structural=structuralEditorText(editor);
+    if(structural!==null)return structural;
     const visual=normalizeComposerText(editor.innerText||'');
     const literal=normalizeComposerText(editor.textContent||'');
     // A literal text node may contain newlines that innerText collapses when
@@ -145,9 +185,14 @@
     };
     // Prefer explicit Send controls belonging to this exact composer form.
     if(form){
-      const known=[...form.querySelectorAll(SEND_BUTTONS)];
-      if(known.length)return choose(known);
-      const submits=[...form.querySelectorAll('button[type="submit"]')]
+      // Expanded composers can move Send outside the form. Only include
+      // external controls explicitly associated with this exact form.
+      const known=[...new Set([...form.querySelectorAll(SEND_BUTTONS),
+        ...[...doc.querySelectorAll(SEND_BUTTONS)].filter(b=>b.form===form)])];
+      const explicit=choose(known);
+      if(explicit)return explicit;
+      const submits=[...new Set([...form.querySelectorAll('button[type="submit"]'),
+        ...[...doc.querySelectorAll('button[type="submit"]')].filter(b=>b.form===form)])]
         .filter(valid).filter(b=>{
           const label=(b.getAttribute('aria-label')||b.textContent||'').trim();
           return !label || /^(?:send(?: message| prompt)?|submit|ارسال(?: پیام)?)$/i.test(label);
@@ -553,7 +598,7 @@
   }
 
   const api = {
-    turnNodes,roleOf,messageKey,detectGenerating, composerEmpty, editorText, normalizeComposerText, sendButton, canSend, composerEditor,
+    turnNodes,roleOf,messageKey,detectGenerating, composerEmpty, editorText, normalizeComposerText, sameComposerText, sameComposerWhitespace, sendButton, canSend, composerEditor,
     detectRateLimited, detectErrorBanner, detectInterrupted,detectConversationMaxed,
     retryButton, stopButton,
     lastVisibleTurn, lastCompletedAssistant, observe,

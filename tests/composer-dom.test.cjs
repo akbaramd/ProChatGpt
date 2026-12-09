@@ -86,3 +86,21 @@ test('literal multiline draft takes precedence over collapsed innerText',()=>{
    textContent:'A user draftادامه بده'};
  assert.equal(core.editorText(markup),'A user draft\n\nادامه بده');
 });
+
+test('equivalent rich-text paragraph breaks do not block sending',()=>{
+ assert.ok(core.sameComposerText('Draft\nContinue','Draft\n\nContinue'));
+ assert.ok(core.sameComposerText('Draft\n\n\nContinue','Draft\nContinue'));
+ assert.ok(core.sameComposerText('ادامه\u00a0بده','ادامه بده'));
+ assert.ok(!core.sameComposerText('Draft modified\nContinue','Draft\nContinue'));
+ assert.ok(!core.sameComposerText('Draft\nContinue\nContinue','Draft\nContinue'));
+ assert.ok(!core.sameComposerText('code  with  two spaces','code with two spaces'));
+});
+test('full editable DOM is independent of viewport text and soft wraps',()=>{
+ const t=nodeValue=>({nodeType:3,nodeValue});
+ const e=(tagName,...childNodes)=>({nodeType:1,tagName,childNodes});
+ const long='Line '.repeat(6000).trim();
+ const editor={tagName:'DIV',childNodes:[
+  e('P',t(long)),e('P',t('Next '),e('SPAN',t('line'))),e('P',t('Last'))
+ ],innerText:'visible fragment'};
+ assert.equal(core.editorText(editor),long+'\nNext line\nLast');
+});
