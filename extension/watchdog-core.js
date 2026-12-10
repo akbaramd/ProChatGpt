@@ -17,7 +17,6 @@
     return Boolean(el.getClientRects?.().length || el.offsetParent !== null);
   }
   const interruptedCache=new WeakMap();
-  const maxLengthCache=new WeakMap();
 
   // Support search-unit, legacy message and section[data-turn] DOM families.
   function turnNodes(doc) {
@@ -286,20 +285,23 @@
     return value;
   }
 
-  function detectConversationMaxed(doc) {
-    const now=Date.now();
-    const cached=maxLengthCache.get(doc);
-    if(cached && now-cached.at<5000)return cached.value;
-    const root=doc.querySelector?.('main,[role="main"]')||doc;
-    const tail=[...root.querySelectorAll('div,p,span,[role="alert"]')].slice(-240);
-    const value=tail.some(el=>{
-      if(!visibleEl(el))return false;
+  // Match a current first-party alert, not quoted error text in the transcript.
+  function conversationLimitAlert(doc) {
+    return [...doc.querySelectorAll('[role="alert"]')].reverse().find(el=>{
+      if(!visibleEl(el)||historicalStatus(el,doc))return false;
       const msg=(el.textContent||'').trim().replace(/\s+/g,' ');
-      return msg.length<450 &&
-        /maximum length for this conversation/i.test(msg);
-    });
-    maxLengthCache.set(doc,{at:now,value});
-    return value;
+      return msg.length<900 && /(?:maximum length for this conversation|conversation_too_large)/i.test(msg);
+    })||null;
+  }
+  function detectConversationMaxed(doc) {
+    return Boolean(conversationLimitAlert(doc));
+  }
+  function startNewChatButton(doc) {
+    const alert=conversationLimitAlert(doc);
+    return alert?[...alert.querySelectorAll('button')].find(btn=>
+      visibleEl(btn)&&!btn.disabled&&btn.getAttribute('aria-disabled')!=='true'&&
+      /^start new chat$/i.test((btn.getAttribute('aria-label')||btn.textContent||'').trim())
+    )||null:null;
   }
 
   function observe(doc, win) {
@@ -599,7 +601,7 @@
 
   const api = {
     turnNodes,roleOf,messageKey,detectGenerating, composerEmpty, editorText, normalizeComposerText, sameComposerText, sameComposerWhitespace, sendButton, canSend, composerEditor,
-    detectRateLimited, detectErrorBanner, detectInterrupted,detectConversationMaxed,
+    detectRateLimited, detectErrorBanner, detectInterrupted,detectConversationMaxed, startNewChatButton,
     retryButton, stopButton,
     lastVisibleTurn, lastCompletedAssistant, observe,
     decide, initialState, DEFAULT_CFG, QUIET_REASONS,

@@ -1,8 +1,12 @@
-# ChatGPT Auto-Continue v0.4.11 — Firefox extension
+# ChatGPT Auto-Continue v0.4.12 — Firefox extension
 
 Per-conversation ChatGPT follow-up automation for Firefox with independent tab jobs, Web Locks to prevent duplicate sends, and durable pre-send receipts.
 
 ## Changes
+- Automatic rollover on a current conversation-too-large alert using the official Start new chat control after a 3.5-second grace period.
+- Persist tab-scoped handoff and disable old conversation atomically; seed the new blank chat with bounded visible context and configured continuation.
+- Transfer run ID, delay, draft mode, send cap and count only after new conversation ID and unique user-turn marker confirm delivery.
+- Keep service limits and ambiguous delivery guards; never seed an unrelated populated conversation.
 - Support large multiline follow-ups in both settings surfaces without an extension-imposed cap.
 - Read full editable DOM, scroll expanded composers and discover form-associated external Send controls.
 - Extend bounded readiness for long inputs and roll back unclicked receipts after exceptions.
@@ -50,7 +54,7 @@ Per-conversation ChatGPT follow-up automation for Firefox with independent tab j
 - Unit, stress, and simulated browser tests for retry, interruption, and multi-tab behavior.
 
 ## Install (development build)
-1. Download and extract `AutoContinue-0.4.11-Firefox.zip` from the GitHub Release assets.
+1. Download and extract `AutoContinue-0.4.12-Firefox.zip` from the GitHub Release assets.
 2. Open `about:debugging#/runtime/this-firefox` in Firefox.
 3. Select **Load Temporary Add-on** and choose the extracted `manifest.json`.
 4. Reload open ChatGPT tabs and enable the extension for each saved conversation.

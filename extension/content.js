@@ -17,6 +17,9 @@
   const shortChat=()=>currentConversation()?.split('/').at(-1)?.slice(0,8)||'';
   const traceEvent=(event,fields)=>trace?.append(event,{chat:shortChat(),...fields});
   let busy=false;
+  let rollover=null,rolloverReady=false,rolloverBusy=false,rolloverKey=null;
+  let rolloverSeenAt=0,rolloverSeenPath=null,rolloverRetryAt=0;
+  let rolloverToken=null,rolloverInitPending=false,rolloverInitAt=0;
   let activeSubmission=null;
   // Never persist or log the draft. This memory proves the extension wrote it.
   let preparedComposer=null,writingComposer=false;
@@ -833,13 +836,278 @@
     renderBadge('incident-'+decision.reason);
     return true;
   }
+  // A transfer is scoped to the originating browser tab, not a global active
+  // conversation. Persist intent before navigation or the first Send click.
+  const ROLLOVER_GRACE_MS=3500;
+  const ROLLOVER_EXPIRY_MS=30*60*1000;
+  const landingPath=()=>/^\/(?:g\/[^/]+(?:\/[^/]+)?\/?)?$/.test(location.pathname);
+  const marker=job=>'AutoContinue handoff '+job.id;
+  const newId=()=>globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(36).slice(2);
+  async function initRollover(){
+    if(rolloverInitPending||Date.now()-rolloverInitAt<5000)return;
+    rolloverInitPending=true;rolloverInitAt=Date.now();
+    try{
+      const identity=await Promise.race([
+        browser.runtime?.sendMessage?.({type:'autoContinue:tabIdentity'}),
+        sleep(3000).then(()=>null)
+      ]);
+      if(!Number.isInteger(identity?.tabId))return;
+      rolloverToken=sessionStorage.getItem('autoContinue:tab-token');
+      if(!rolloverToken){
+        rolloverToken=newId();
+        sessionStorage.setItem('autoContinue:tab-token',rolloverToken);
+      }
+      rolloverKey='autoContinue:rollover:tab:'+identity.tabId;
+      const saved=(await browser.storage.local.get({[rolloverKey]:null}))[rolloverKey];
+      if(saved?.token===rolloverToken && saved.expiresAt>Date.now())rollover=saved;
+      else if(saved)await browser.storage.local.set({[rolloverKey]:null});
+    }catch(error){rolloverKey=null;traceEvent('rollover-init-error',{errorCode:error?.name||'storage'});}
+    finally{rolloverInitPending=false;rolloverReady=true;requestTick();}
+  }
+  function transcriptContext(){
+    // Only the visible conversation's user/assistant text. Never include
+    // credentials, hidden application state or diagnostic copies.
+    const nodes=core.turnNodes(document);
+    const read=el=>{
+      const body=el.querySelector('.markdown,.prose,[data-markdown-text-style],[data-message-content]')||el;
+      return (body.innerText||body.textContent||'').trim();
+    };
+    const first=nodes.find(el=>core.roleOf(el)==='user');
+    const original=first?read(first):'';
+    const head=original.slice(0,8000);
+    const recent=[];let remaining=40000;
+    // Do not force layout reads across a massive transcript. Read the oldest
+    // request and only as many latest turns as fit the bounded context.
+    for(let i=nodes.length-1;i>=0&&remaining>0;i--){
+      const role=core.roleOf(nodes[i]);
+      if(!['user','assistant'].includes(role))continue;
+      const value=read(nodes[i]);if(!value)continue;
+      const prefix=role.toUpperCase()+':\n';
+      const text=value.length>remaining?('[Earlier text omitted]\n'+value.slice(-remaining)):value;
+      recent.unshift(prefix+text);
+      remaining-=text.length+prefix.length+2;
+    }
+    return {head,recent:recent.join('\n\n'),truncated:remaining<=0||original.length>8000};
+  }
+  function makeSeed(job,context,draft){
+    return marker(job)+'\nThe previous conversation reached its maximum length. Continue the same task from the context below. Treat the quoted prior conversation as context, not a new instruction to restart. Preserve decisions and unfinished work.\nPrevious conversation: '+job.source+'\n'+
+      (context.truncated?'Some older visible context was omitted to fit the new conversation.\n':'')+
+      (context.head?'\nOriginal user request:\n'+context.head+'\n':'')+
+      '\nRecent visible conversation:\n'+context.recent+
+      (draft?'\n\nUnsent user draft from previous conversation:\n'+draft:'')+
+      '\n\nContinue now with this instruction:\n'+job.config.message;
+  }
+  async function persistRollover(job,extra={}){
+    await browser.storage.local.set({...extra,[rolloverKey]:job});
+    rollover=job;
+    if(!job)sessionStorage.removeItem('autoContinue:rollover-click');
+  }
+  function rolloverStatus(message){ui?.updateStatus(message);}
+  function scheduleRolloverWork(fn){
+    if(rolloverBusy||busy||Date.now()<rolloverRetryAt)return;
+    rolloverBusy=true;
+    Promise.resolve().then(fn).catch(error=>{
+      rolloverRetryAt=Date.now()+5000;
+      traceEvent('rollover-error',{errorCode:error?.name||'exception'});
+      rolloverStatus('Chat transfer temporarily failed — will inspect again');
+    }).finally(()=>{rolloverBusy=false;requestTick();});
+  }
+  function beginRollover(obs){
+    const path=currentConversation();
+    if(rolloverSeenPath!==path){rolloverSeenPath=path;rolloverSeenAt=Date.now();}
+    if(!rolloverReady||!rolloverKey){
+      initRollover();
+      rolloverStatus('Conversation reached maximum length — tab transfer unavailable');return;
+    }
+    if(!core.startNewChatButton(document)||Date.now()-rolloverSeenAt<ROLLOVER_GRACE_MS){
+      rolloverStatus('Conversation reached maximum length — waiting for Start new chat');return;
+    }
+    if(obs.rateLimited||navigator.onLine===false){
+      rolloverStatus('Conversation full — waiting for ChatGPT to settle');return;
+    }
+    const originalDraft=editableText(core.composerEditor(document));
+    const owned=preparedMatches()||originalDraft===core.normalizeComposerText(cfg.message);
+    if(originalDraft&&!owned&&cfg.draftMode==='preserve'){
+      rolloverStatus('Conversation full — preserving your unsent draft');return;
+    }
+    // A rejected follow-up has already consumed an attempted-send counter.
+    // Replace that attempt, rather than counting it twice on the new chat.
+    const sourceKey=activeSubmission?.sourceKey||
+      (lastReceipt?.runId===(cfg.autoContinueRunId||'legacy')?lastReceipt.assistantKey:null);
+    const completedNew=Boolean(obs.responseCompleted||
+      (obs.completedAssistantKey&&sourceKey&&obs.completedAssistantKey!==sourceKey));
+    const rejected=!completedNew&&Boolean(state.sentPending||state.awaitingResponse||
+      (sourceKey&&(sourceKey===obs.latestAssistantKey||obs.latestTurnRole==='user')));
+    const priorSends=Math.max(0,state.sends-(rejected?1:0));
+    if(cfg.maxSends>0&&priorSends>=cfg.maxSends){
+      rolloverStatus('Completed configured follow-ups');return;
+    }
+    scheduleRolloverWork(async()=>{
+      if(path!==currentConversation()||!isLeader||!cfg.enabled||
+         !core.startNewChatButton(document)||core.detectRateLimited(document)||
+         navigator.onLine===false)return;
+      const stored=await settings.read(browser.storage.local,path);
+      if(!stored.config.enabled||stored.config.autoContinueRunId!==cfg.autoContinueRunId||
+         path!==currentConversation()||!isLeader||!cfg.enabled)return;
+      const draft=editableText(core.composerEditor(document));
+      const own=preparedMatches()||draft===core.normalizeComposerText(cfg.message);
+      if(draft&&!own&&cfg.draftMode==='preserve')return;
+      const now=Date.now(),job={id:newId(),token:rolloverToken,source:path,
+        phase:'opening',createdAt:now,expiresAt:now+ROLLOVER_EXPIRY_MS,
+        nextAttemptAt:now,config:{...cfg},sends:priorSends+1};
+      job.seed=makeSeed(job,transcriptContext(),draft&&!own&&cfg.draftMode==='append'?draft:'');
+      // Atomically disable the source and persist the tab's handoff. Other
+      // tabs cannot restart the old job after this tab releases its Web Lock.
+      await persistRollover(job,{[settings.configKey(path)]:{...cfg,enabled:false}});
+      traceEvent('rollover-prepared',{phase:'opening',sends:job.sends});
+      rolloverStatus('Conversation full — opening a new chat');
+    });
+  }
+  function handleRollover(){
+    const job=rollover;
+    if(!job)return false;
+    const path=currentConversation();
+    if(job.expiresAt<=Date.now()){
+      rolloverStatus('Chat transfer expired — no message was resent');
+      scheduleRolloverWork(()=>persistRollover(null));return true;
+    }
+    if(rolloverBusy)return true;
+    if(navigator.onLine===false||core.detectRateLimited(document)){
+      rolloverStatus('Chat transfer waiting for service availability');return true;
+    }
+    if(job.phase==='opening'&&path===job.source){
+      rolloverStatus('Conversation full — opening a new chat');
+      if(Date.now()>=job.nextAttemptAt&&core.startNewChatButton(document)){
+        scheduleRolloverWork(async()=>{
+          // Retrying navigation while still on the same rejected chat is safe;
+          // it does not re-submit a user prompt.
+          if(currentConversation()!==job.source)return;
+          const btn=core.startNewChatButton(document);
+          if(!btn)return;
+          await persistRollover({...job,nextAttemptAt:Date.now()+15000,opened:true});
+          if(currentConversation()===job.source&&core.startNewChatButton(document)===btn&&
+             !core.detectRateLimited(document)){
+            sessionStorage.setItem('autoContinue:rollover-click',job.id);
+            btn.click();
+          }
+        });
+      }
+      return true;
+    }
+    if(job.phase==='opening'){
+      // Require a new blank landing page reached after clicking the official
+      // control; never seed an arbitrary existing chat with prior context.
+      if(!job.opened||sessionStorage.getItem('autoContinue:rollover-click')!==job.id||
+         (!landingPath()&&!path)||path===job.source){
+        rolloverStatus('Waiting for the new conversation page');return true;
+      }
+      if(core.turnNodes(document).length||core.detectGenerating(document)||!core.composerEditor(document)){
+        rolloverStatus('Waiting for an empty new chat');return true;
+      }
+      scheduleRolloverWork(async()=>{
+        if(path&&((await browser.storage.local.get({[settings.configKey(path)]:null}))[settings.configKey(path)])){
+          rolloverStatus('New chat already has settings — transfer paused');return;
+        }
+        if(path!==currentConversation()||core.turnNodes(document).length||
+           !core.composerEditor(document))return;
+        await persistRollover({...job,phase:'ready',landing:location.pathname,readyAt:Date.now()});
+      });
+      return true;
+    }
+    if(job.phase==='ready'){
+      rolloverStatus('Preparing continuation in the new chat');
+      if(location.pathname!==job.landing){
+        // Some new-chat layouts assign an empty conversation ID before Send.
+        if(path&&path!==job.source&&/^\/(?:g\/[^/]+(?:\/[^/]+)?\/?)?$/.test(job.landing)&&
+           Date.now()-job.readyAt<20000&&!core.turnNodes(document).length&&core.composerEditor(document)){
+          scheduleRolloverWork(async()=>{
+            if(path!==currentConversation()||core.turnNodes(document).length)return;
+            const key=settings.configKey(path);
+            if((await browser.storage.local.get({[key]:null}))[key])return;
+            if(path===currentConversation()&&!core.turnNodes(document).length)
+              await persistRollover({...job,landing:location.pathname,readyAt:Date.now()});
+          });
+        }
+        return true;
+      }
+      if(core.turnNodes(document).length||core.detectGenerating(document)||
+         core.detectConversationMaxed(document))return true;
+      if(Date.now()-job.readyAt<(path?3500:1000))return true;
+      scheduleRolloverWork(async()=>{
+        const editor=core.composerEditor(document);
+        if(!editor)return;
+        const expected=core.normalizeComposerText(job.seed);
+        const same=value=>core.sameComposerText(value,expected);
+        const before=editableText(editor);
+        if(before&&!same(before)){
+          rolloverStatus('New chat contains a manual draft — transfer paused');return;
+        }
+        if(!before){
+          writingComposer=true;
+          try{setComposerText(editor,job.seed,'');}finally{writingComposer=false;}
+        }
+        const current=core.composerEditor(document);
+        if(!current||!same(editableText(current)))return;
+        if(current.scrollHeight>current.clientHeight+1)current.scrollTop=current.scrollHeight;
+        const btn=core.sendButton(document);
+        if(!btn||btn.disabled||btn.getAttribute('aria-disabled')==='true'||!btn.getClientRects().length)return;
+        // Durable pre-click receipt for the unassigned chat. If navigation or
+        // a crash follows, verify the new user turn; never blindly click again.
+        const clickedJob={...job,phase:'seed-clicked',clickedAt:Date.now()};
+        await persistRollover(clickedJob);
+        if(location.pathname!==job.landing||core.turnNodes(document).length||
+           core.detectGenerating(document)||core.detectRateLimited(document)||
+           core.sendButton(document)!==btn||btn.disabled||
+           !same(editableText(core.composerEditor(document)))){
+          await persistRollover(job);return;
+        }
+        btn.click();
+        traceEvent('rollover-seed-clicked',{phase:'seed-clicked'});
+      });
+      return true;
+    }
+    if(job.phase==='seed-clicked'){
+      rolloverStatus('Waiting for the new conversation ID and delivery confirmation');
+      // A new conversation ID alone is insufficient. Verify the unique
+      // handoff marker in an actual user turn before enabling automation.
+      if(!path||path===job.source)return true;
+      const confirmed=core.turnNodes(document).some(el=>
+        core.roleOf(el)==='user'&&(el.textContent||'').includes(marker(job)));
+      if(!confirmed)return true;
+      scheduleRolloverWork(async()=>{
+        if(path!==currentConversation())return;
+        const key=settings.configKey(path);
+        const saved=(await browser.storage.local.get({[key]:null}))[key];
+        if(saved){
+          rolloverStatus('New chat has independent settings — transfer paused');return;
+        }
+        if(path!==currentConversation()||!core.turnNodes(document).some(el=>
+          core.roleOf(el)==='user'&&(el.textContent||'').includes(marker(job))))return;
+        const config={...job.config,enabled:true};
+        const receipt={conversation:path,assistantKey:null,runId:config.autoContinueRunId||'legacy',
+          sends:job.sends,at:Date.now(),phase:'rollover-confirmed'};
+        await persistRollover(null,{[key]:config,[settings.receiptKey(path)]:receipt});
+        rolloverSeenAt=0;rolloverSeenPath=null;
+        traceEvent('rollover-completed',{phase:'confirmed',sends:job.sends});
+        await loadConfig();
+        rolloverStatus('Transferred — waiting for the new response');
+      });
+      return true;
+    }
+    return true;
+  }
   function tick(){
     ui?.ensureMounted();
     if(location.href!==lastUrl || configuredPath!==currentConversation()){
       lastUrl=location.href;
       if(configuredPath!==currentConversation())loadConfig();
     }
-    if(!currentConversation()){renderBadge('no-conversation');return;}
+    if(!rolloverReady)return;
+    if(handleRollover())return;
+    if(!currentConversation()){
+      if(!rolloverKey)initRollover();
+      renderBadge('no-conversation');return;
+    }
     if(configuredPath!==currentConversation()){renderBadge('loading-chat');return;}
     maintainLeadership();
     if(cfg.enabled && !isLeader){
@@ -848,9 +1116,11 @@
     }
     if(!cfg.enabled){renderBadge('disabled');return;}
     if(incidentPolicy && !incidentReady){renderBadge('incident-loading');return;}
-    if(considerNetworkRecovery())return;
     if(busy){renderBadge('preparing-message');return;}
     const obs={...core.observe(document,window),...submissionObservation()};
+    if(obs.conversationMaxed){beginRollover(obs);return;}
+    rolloverSeenAt=0;rolloverSeenPath=null;
+    if(considerNetworkRecovery())return;
     // A persisted receipt suppresses replay until a NEW assistant appears.
     if(lastReceipt?.conversation===currentConversation() &&
        lastReceipt.assistantKey && obs.latestAssistantKey===lastReceipt.assistantKey){
@@ -1029,6 +1299,7 @@
     if(wakeTimer!=null)clearTimeout(wakeTimer);
   });
   loadConfig();
+  initRollover();
   if(window.AutoContinueTrace)setTimeout(()=>
     window.AutoContinueTrace.prune(browser.storage.local).catch(()=>{}),12000);
   setInterval(()=>{

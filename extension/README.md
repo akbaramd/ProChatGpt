@@ -1,4 +1,4 @@
-# ChatGPT Auto-Continue 0.4.11 (Firefox)
+# ChatGPT Auto-Continue 0.4.12 (Firefox)
 
 Per-conversation follow-up automation via the ordinary ChatGPT page UI. Each saved chat has its own Enabled state, follow-up text, delay, send cap, and draft-handling policy. Multiple chats can run in separate tabs; a Web Lock prevents two tabs of the same chat from sending concurrently.
 
@@ -18,6 +18,10 @@ Open each saved conversation (`/c/... ` or `/g/.../c/...`) and enable it individ
 ## Long messages
 
 Both settings surfaces accept multiline messages without an extension-imposed character cap. The full editable DOM is checked independently of viewport layout. Expanded editors are scrolled to their end, form-associated Send controls can be outside the form, and long inputs get additional bounded settling time. A pre-click exception rolls back its own receipt. ChatGPT service limits still apply.
+
+## Automatic conversation rollover
+
+When a current ChatGPT alert reports the maximum conversation length, the extension waits at least 3.5 seconds for its official Start new chat button. It stores a tab-scoped handoff, disables the previous chat, opens a blank conversation and sends one seed containing the original request, recent visible transcript (bounded to approximately 48,000 characters), and the configured continuation. The next chat is enabled only after a new conversation ID and the seed's unique user-turn marker are confirmed. The run ID, settings and send count transfer, and a later conversation limit repeats the process. The previous chat remains disabled. No private API calls or rate-limit bypass are used. A missing button, uncertain delivery, conflicting draft or unrelated chat is not blindly retried. Temporary context is held in local extension storage until transfer completes or expires.
 
 ## Draft handling
 

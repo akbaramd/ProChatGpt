@@ -17,9 +17,11 @@
       setTimeout(()=>URL.revokeObjectURL(url),60000);
     }
   }
-  api.runtime.onMessage.addListener((request)=>{
+  api.runtime.onMessage.addListener((request,sender)=>{
+    if(request?.type==='autoContinue:tabIdentity')return Promise.resolve({tabId:sender?.tab?.id??null});
     if(request?.type!=='autoContinue:exportDiagnostics')return undefined;
     return exportDiagnostics();
   });
+  api.tabs?.onRemoved?.addListener(tabId=>api.storage.local.remove('autoContinue:rollover:tab:'+tabId).catch(()=>{}));
   if(typeof module!=='undefined'&&module.exports)module.exports={exportDiagnostics};
 })();

@@ -12,10 +12,10 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
   remountEditor=false,remountEmptyEditor=false,remountSend=false,delayedSend=false,
   timeoutError=false,staleInProgressNoStop=false,initialDraft='',draftMode='append',
   delayInitialWebLock=false,throwFirstWebLock=false,normalizeInsertedBreaks=false,holdSendMs=0,message='ادامه بده',
-  scrollComposer=false,throwBeforeClick=false}={}){
+  scrollComposer=false,throwBeforeClick=false,rolloverTest=false,rolloverLimit=0,delayedNewChat=1300,rolloverReject=false,rolloverReload=false}={}){
   const browser=await chromium.launch({channel:'msedge',headless:true,chromiumSandbox:true});
   const context=await browser.newContext();
-  await context.addInitScript(({maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message})=>{
+  await context.addInitScript(({maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message,rolloverTest})=>{
     window.__autoState=JSON.parse(localStorage.getItem('__fixtureStore')||'null')||{
       enabled:true,message,delaySeconds,maxSends,targetConversation,draftMode,
       autoContinueReceipt:initialReceipt,autoContinueRunId:null,
@@ -25,6 +25,7 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
     window.__autoState['autoContinue:conversation:/c/12345678-1234-1234-1234-123456789abc:receipt'] ??=initialReceipt;
     const listeners=new Set();
     window.browser={
+      runtime:{async sendMessage(req){if(req.type==='autoContinue:tabIdentity'&&rolloverTest)return {tabId:42};}},
       storage:{
         local:{
           async get(d={}){return {...d,...window.__autoState}},
@@ -39,19 +40,19 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
         onChanged:{addListener(fn){listeners.add(fn)}}
       }
     };
-  },{maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message});
+  },{maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message,rolloverTest});
   await context.route('https://chatgpt.com/**',route=>route.fulfill({
     status:200,contentType:'text/html; charset=utf-8',
     body:`<!doctype html><html><body>
       <main style="padding:40px">
         <div id="transcript">
           ${oldError?'<div data-talvt-turn-state="complete"><div data-chatgpt-search-unit-key="old:assistant"><div role="alert">Error in input stream</div><button aria-label="Retry" id="old-retry" onclick="window.__oldRetried++">Retry</button></div></div>':''}
-          <div data-talvt-turn-state="${initiallyGenerating||interrupted||staleInProgressNoStop?'in_progress':'complete'}" id="assistant-wrapper">
+          ${rolloverReload&&new URL(route.request().url()).pathname==='/'?'':`<div data-talvt-turn-state="${initiallyGenerating||interrupted||staleInProgressNoStop?'in_progress':'complete'}" id="assistant-wrapper">
             <div data-chatgpt-search-unit-key="initial:assistant">
               <p>Previous answer</p>
               ${interrupted?'<div id="interrupted-banner">Connection interrupted. Waiting for the complete answer</div>':''}
             </div>
-          </div>
+          </div>`}
           ${staleStop||initiallyGenerating||interrupted?'<button data-testid="stop-button" id="stale-stop" onclick="endStop()">Stop</button>':''}
           ${error?`<div role="alert" id="delivery-error"><span>${timeoutError?'Message delivery timed out. Please try again.':'Error in input stream'}</span><div class="flex gap-2 shrink-0 mt-2 min-w-fit"><button type="button" class="no-drag cursor-interaction rounded-full border px-2 py-0.5" id="retry" onclick="recover()">Retry</button></div></div>`:''}
           ${maxed?'<div role="alert" id="max-warning">You have reached the maximum length for this conversation, but you can keep talking by starting a new chat.</div>':''}
@@ -68,6 +69,30 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
       window.__loads=Number(localStorage.getItem('__fixtureLoads')||0)+1;
       localStorage.setItem('__fixtureLoads',String(window.__loads));
       window.__oldRetried=0;
+      window.__rolloverClicks=Number(sessionStorage.getItem('__fixtureRollovers')||0);window.__newChatIds=[];
+      window.__limitAt=0;window.__firstLimitAt=0;window.__firstClickAt=0;window.__rejected=0;
+      function maxAlert(){
+        const transcript=document.getElementById('transcript');
+        const aside=document.createElement('aside');
+        aside.setAttribute('role','alert');aside.id='max-warning';
+        aside.innerHTML='<div>You have reached the maximum length for this conversation, but you can keep talking by starting a new chat.</div>';
+        transcript.appendChild(aside);window.__limitAt=Date.now();
+        if(!window.__firstLimitAt)window.__firstLimitAt=window.__limitAt;
+        setTimeout(()=>{
+          if(!aside.isConnected)return;
+          const btn=document.createElement('button');btn.type='button';
+          btn.textContent='Start new chat';btn.onclick=startNewChat;aside.appendChild(btn);
+        },${delayedNewChat});
+      }
+      function startNewChat(){
+        window.__rolloverClicks++;
+        sessionStorage.setItem('__fixtureRollovers',String(window.__rolloverClicks));
+        if(!window.__firstClickAt)window.__firstClickAt=Date.now();
+        document.getElementById('transcript').replaceChildren();
+        editor.textContent='';button.disabled=true;
+        if(${rolloverReload}){location.assign('/');return;}
+        history.pushState({},'','/');
+      }
       let editor=document.getElementById('prompt-textarea');
       let button=document.getElementById('send');
       let editorRemounted=false,sendRemounted=false;
@@ -136,10 +161,21 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
       if(document.getElementById('stale-stop'))button.style.display='none';
       function send(){
         if(button.disabled)return;
+        if(${rolloverReject}&&window.__rolloverClicks===0){
+          window.__rejected++;
+          editor.textContent='';button.disabled=true;
+          maxAlert();return;
+        }
         const text=(renderedText()||editor.textContent||'').trim();
         window.__sent.push(text);
         localStorage.setItem('__fixtureSent',JSON.stringify(window.__sent));
         const transcript=document.getElementById('transcript');
+        if(${rolloverTest}&&location.pathname==='/'){
+          const id='/c/'+String(window.__rolloverClicks).repeat(8)+'-aaaa-bbbb-cccc-dddddddddddd';
+          // URL is intentionally assigned AFTER the first user turn exists.
+          window.__newChatIds.push(id);
+          setTimeout(()=>history.pushState({},'',id),600);
+        }
         const user=document.createElement('div');
         user.setAttribute('data-chatgpt-search-unit-key','test'+window.__sent.length+':user');
         user.textContent=text;transcript.appendChild(user);
@@ -150,6 +186,12 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
         answer.innerHTML='<div class="MarkdownRoot-text">Finished</div>';
         complete.appendChild(answer);transcript.appendChild(complete);
         editor.textContent='';button.disabled=true;
+        if(${rolloverTest}&&window.__rolloverClicks<${rolloverLimit}&&
+           window.__sent.length===2)maxAlert();
+      }
+      if(${rolloverTest}&&${maxed}&&location.pathname!=='/'){
+        document.getElementById('max-warning')?.remove();
+        maxAlert();
       }
       function endStop(){
         document.getElementById('stale-stop')?.remove();
@@ -242,6 +284,11 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
       })().catch(()=>{});
     });
   }
+  if(rolloverReload)page.on('domcontentloaded',()=>{
+    (async()=>{if(await page.evaluate(()=>window.__loads)>1){
+      for(const file of extensionFiles)await page.addScriptTag({path:path.join(dir,file)});
+    }})().catch(error=>console.error('rollover reload injection',error));
+  });
   for(const file of extensionFiles){
     if(interrupted && file==='content.js'){
       await page.evaluate(()=>{
@@ -934,5 +981,68 @@ test('pre-click exception rolls back receipt and retries the same completed resp
   await waitFor(page,()=>window.__focusThrew===true,18000);
   await waitFor(page,()=>window.__sent.length===1,42000);
   assert.deepEqual(await page.evaluate(()=>window.__sent),['ادامه بده']);
+ }finally{await browser.close();}
+});
+test('conversation rollover waits for the official button, seeds new ID and resumes twice',async()=>{
+ const message='Keep working on the current task';
+ const {browser,page}=await fixture({maxed:true,rolloverTest:true,rolloverLimit:2,maxSends:4,message});
+ try{
+  await waitFor(page,()=>window.__sent.length===4,60000);
+  const out=await page.evaluate(()=>{
+   const keys=window.__newChatIds;
+   const prefix='autoContinue:conversation:';
+   const old='/c/12345678-1234-1234-1234-123456789abc';
+   return {sent:window.__sent,clicks:window.__rolloverClicks,ids:keys,
+    firstClickAt:window.__firstClickAt,firstLimitAt:window.__firstLimitAt,
+    old:window.__autoState[prefix+old],
+    configs:keys.map(k=>window.__autoState[prefix+k]),
+    receipt:window.__autoState[prefix+keys.at(-1)+':receipt'],
+    pending:window.__autoState['autoContinue:rollover:tab:42']};
+  });
+  assert.equal(out.clicks,2);
+  assert.ok(out.firstClickAt-out.firstLimitAt>=3500);
+  assert.equal(out.ids.length,2);
+  assert.match(out.sent[0],/AutoContinue handoff/);
+  assert.match(out.sent[0],/Previous answer/);
+  assert.ok(out.sent[0].endsWith(message));
+  assert.equal(out.sent[1],message);
+  assert.match(out.sent[2],/AutoContinue handoff/);
+  assert.ok(out.sent[2].endsWith(message));
+  assert.equal(out.sent[3],message);
+  assert.equal(out.old.enabled,false);
+  assert.equal(out.configs[0].enabled,false);
+  assert.equal(out.configs[1].enabled,true);
+  assert.equal(out.configs[1].message,message);
+  assert.equal(out.configs[1].maxSends,4);
+  assert.equal(out.receipt.sends,4);
+  assert.equal(out.pending,null);
+  await page.waitForTimeout(4000);
+  assert.equal(await page.evaluate(()=>window.__sent.length),4);
+ }finally{await browser.close();}
+});
+test('explicit rejection and full page navigation recover using the tab handoff',async()=>{
+ const message='Continue after rejected delivery';
+ const {browser,page}=await fixture({rolloverTest:true,rolloverReject:true,rolloverReload:true,maxSends:2,message});
+ try{
+  await waitFor(page,()=>window.__sent?.length===2,60000);
+  const out=await page.evaluate(()=>{
+   const id=window.__newChatIds.at(-1),prefix='autoContinue:conversation:';
+   return {sent:window.__sent,clicks:window.__rolloverClicks,loads:window.__loads,
+    old:window.__autoState[prefix+'/c/12345678-1234-1234-1234-123456789abc'],
+    config:window.__autoState[prefix+id],receipt:window.__autoState[prefix+id+':receipt'],
+    pending:window.__autoState['autoContinue:rollover:tab:42']};
+  });
+  assert.equal(out.clicks,1);
+  assert.equal(out.loads,2);
+  assert.equal(out.old.enabled,false);
+  assert.equal(out.config.enabled,true);
+  assert.equal(out.config.message,message);
+  assert.equal(out.receipt.sends,2);
+  assert.equal(out.pending,null);
+  assert.match(out.sent[0],/AutoContinue handoff/);
+  assert.ok(out.sent[0].endsWith(message));
+  assert.equal(out.sent[1],message);
+  await page.waitForTimeout(3000);
+  assert.equal(await page.evaluate(()=>window.__sent.length),2);
  }finally{await browser.close();}
 });
