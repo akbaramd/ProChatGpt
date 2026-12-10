@@ -80,3 +80,11 @@ test('append does not duplicate prepared continuation after paragraph normalizat
  }
  assert.equal(s.planDraft('Notes '+msg+' extra',msg,'append').action,'append');
 });
+test('only untouched default Off configuration can be replaced by rollover',()=>{
+ assert.equal(s.isDefaultConfig(null),true);
+ assert.equal(s.isDefaultConfig({...s.DEFAULTS,autoContinueRunId:null}),true);
+ assert.equal(s.isDefaultConfig({...s.DEFAULTS,autoContinueRunId:'previous-run'}),false);
+ assert.equal(s.isDefaultConfig({...s.DEFAULTS,enabled:true}),false);
+ assert.equal(s.isDefaultConfig({...s.DEFAULTS,message:'custom instruction'}),false);
+ assert.equal(s.isDefaultConfig({...s.DEFAULTS,maxSends:12}),false);
+});

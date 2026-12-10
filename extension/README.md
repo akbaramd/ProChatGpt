@@ -1,4 +1,4 @@
-# ChatGPT Auto-Continue 0.4.12 (Firefox)
+# ChatGPT Auto-Continue 0.4.13 (Firefox)
 
 Per-conversation follow-up automation via the ordinary ChatGPT page UI. Each saved chat has its own Enabled state, follow-up text, delay, send cap, and draft-handling policy. Multiple chats can run in separate tabs; a Web Lock prevents two tabs of the same chat from sending concurrently.
 
@@ -21,7 +21,7 @@ Both settings surfaces accept multiline messages without an extension-imposed ch
 
 ## Automatic conversation rollover
 
-When a current ChatGPT alert reports the maximum conversation length, the extension waits at least 3.5 seconds for its official Start new chat button. It stores a tab-scoped handoff, disables the previous chat, opens a blank conversation and sends one seed containing the original request, recent visible transcript (bounded to approximately 48,000 characters), and the configured continuation. The next chat is enabled only after a new conversation ID and the seed's unique user-turn marker are confirmed. The run ID, settings and send count transfer, and a later conversation limit repeats the process. The previous chat remains disabled. No private API calls or rate-limit bypass are used. A missing button, uncertain delivery, conflicting draft or unrelated chat is not blindly retried. Temporary context is held in local extension storage until transfer completes or expires.
+When a current ChatGPT alert reports the maximum conversation length, the extension waits at least 3.5 seconds for its official Start new chat button. It stores a tab-scoped handoff, disables the previous chat, opens a blank conversation and sends one seed containing the original request, recent visible transcript (bounded to approximately 48,000 characters), and the configured continuation. The next chat is enabled as soon as its new conversation ID is linked to the seed click in the same tab, even if the seed user turn is virtualized or a default Off settings record exists. Binding and delivery confirmation are separate; the next follow-up waits for the first response, and an explicitly configured or disabled independent chat is not overwritten. The run ID, settings and send count transfer, and a later conversation limit repeats the process. The previous chat remains disabled. No private API calls or rate-limit bypass are used. A missing button, uncertain delivery, conflicting draft or unrelated chat is not blindly retried. Temporary context is held in local extension storage until transfer completes or expires.
 
 ## Draft handling
 

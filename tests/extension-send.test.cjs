@@ -12,7 +12,7 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
   remountEditor=false,remountEmptyEditor=false,remountSend=false,delayedSend=false,
   timeoutError=false,staleInProgressNoStop=false,initialDraft='',draftMode='append',
   delayInitialWebLock=false,throwFirstWebLock=false,normalizeInsertedBreaks=false,holdSendMs=0,message='ادامه بده',
-  scrollComposer=false,throwBeforeClick=false,rolloverTest=false,rolloverLimit=0,delayedNewChat=1300,rolloverReject=false,rolloverReload=false}={}){
+  scrollComposer=false,throwBeforeClick=false,rolloverTest=false,rolloverLimit=0,delayedNewChat=1300,rolloverReject=false,rolloverReload=false,rolloverHiddenUser=false,rolloverDefaultOff=false,rolloverAnswerDelay=0}={}){
   const browser=await chromium.launch({channel:'msedge',headless:true,chromiumSandbox:true});
   const context=await browser.newContext();
   await context.addInitScript(({maxSends,delaySeconds,targetConversation,initialReceipt,draftMode,message,rolloverTest})=>{
@@ -174,17 +174,26 @@ async function fixture({error=false,staleStop=false,initiallyGenerating=false,pr
           const id='/c/'+String(window.__rolloverClicks).repeat(8)+'-aaaa-bbbb-cccc-dddddddddddd';
           // URL is intentionally assigned AFTER the first user turn exists.
           window.__newChatIds.push(id);
-          setTimeout(()=>history.pushState({},'',id),600);
+          setTimeout(async()=>{
+            if(${rolloverDefaultOff})await browser.storage.local.set({
+              ['autoContinue:conversation:'+id]:{enabled:false,message:'ادامه بده',delaySeconds:3,maxSends:0,draftMode:'append',autoContinueRunId:null}
+            });
+            history.pushState({},'',id);
+          },600);
         }
         const user=document.createElement('div');
         user.setAttribute('data-chatgpt-search-unit-key','test'+window.__sent.length+':user');
-        user.textContent=text;transcript.appendChild(user);
+        user.textContent=text;
+        const isSeed=${rolloverTest}&&location.pathname==='/';
+        if(!isSeed||!${rolloverHiddenUser})transcript.appendChild(user);
         const complete=document.createElement('div');
         complete.setAttribute('data-talvt-turn-state','complete');
         const answer=document.createElement('div');
         answer.setAttribute('data-chatgpt-search-unit-key','reply'+window.__sent.length+':assistant');
         answer.innerHTML='<div class="MarkdownRoot-text">Finished</div>';
-        complete.appendChild(answer);transcript.appendChild(complete);
+        complete.appendChild(answer);
+        if(isSeed&&${rolloverAnswerDelay}>0)setTimeout(()=>transcript.appendChild(complete),${rolloverAnswerDelay});
+        else transcript.appendChild(complete);
         editor.textContent='';button.disabled=true;
         if(${rolloverTest}&&window.__rolloverClicks<${rolloverLimit}&&
            window.__sent.length===2)maxAlert();
@@ -1044,5 +1053,36 @@ test('explicit rejection and full page navigation recover using the tab handoff'
   assert.equal(out.sent[1],message);
   await page.waitForTimeout(3000);
   assert.equal(await page.evaluate(()=>window.__sent.length),2);
+ }finally{await browser.close();}
+});
+test('new ID is automatically enabled before a virtualized seed reply arrives, including default Off record',async()=>{
+ const message='Keep implementing the task';
+ const {browser,page}=await fixture({maxed:true,rolloverTest:true,rolloverLimit:2,maxSends:0,
+  message,rolloverHiddenUser:true,rolloverDefaultOff:true,rolloverAnswerDelay:10000});
+ try{
+  await waitFor(page,()=>window.__newChatIds.length===1,25000);
+  await waitFor(page,()=>{
+   const id=window.__newChatIds[0],job=window.__autoState['autoContinue:rollover:tab:42'];
+   return location.pathname===id&&window.__autoState['autoContinue:conversation:'+id]?.enabled===true&&job?.phase==='bound';
+  },8000);
+  assert.equal(await page.evaluate(()=>window.__sent.length),1);
+  assert.equal(await page.locator('[data-chatgpt-search-unit-key$=":user"]').count(),0);
+  await waitFor(page,()=>document.querySelector('#chatdesk-auto-continue-controls')?.shadowRoot?.getElementById('short')?.textContent==='On',4000);
+  assert.equal(await page.evaluate(()=>window.__sent.length),1);
+  await waitFor(page,()=>window.__sent.length>=4,65000);
+  const out=await page.evaluate(()=>{
+   const ids=window.__newChatIds,prefix='autoContinue:conversation:';
+   return {ids,config:ids.map(id=>window.__autoState[prefix+id]),sent:window.__sent.slice(0,4),
+    receipt:window.__autoState[prefix+ids.at(-1)+':receipt'],pending:window.__autoState['autoContinue:rollover:tab:42']};
+  });
+  assert.equal(out.ids.length,2);
+  assert.equal(out.config[0].enabled,false);
+  assert.equal(out.config[1].enabled,true);
+  assert.equal(out.config[1].message,message);
+  assert.equal(out.config[1].maxSends,0);
+  assert.equal(out.sent[1],message);
+  assert.equal(out.sent[3],message);
+  assert.equal(out.pending,null);
+  assert.ok(out.receipt.sends>=4);
  }finally{await browser.close();}
 });

@@ -52,6 +52,14 @@
     draftMode:DRAFT_MODES.includes(values?.draftMode)?values.draftMode:DEFAULTS.draftMode,
     autoContinueRunId:values?.autoContinueRunId||null
   });
+  // A settings view may materialize an untouched default Off record before
+  // a rollover receives its new conversation ID. Do not mistake it for a
+  // user-configured (possibly disabled) run.
+  function isDefaultConfig(value){
+    if(value==null)return true;
+    const c=normalize(value);
+    return !c.autoContinueRunId&&Object.keys(DEFAULTS).every(k=>c[k]===DEFAULTS[k]);
+  }
   async function read(storage,path){
     if(!path) return {config:{...DEFAULTS},receipt:null};
     const key=configKey(path),receipt=receiptKey(path);
@@ -84,7 +92,7 @@
     await storage.set({[key]:next});
     return next;
   }
-  const api={DEFAULTS,DRAFT_MODES,planDraft,pathFrom,configKey,receiptKey,recoveryKey,faultKey,incidentKey,streamRecoveryKey,read,save,normalize};
+  const api={DEFAULTS,DRAFT_MODES,planDraft,pathFrom,configKey,receiptKey,recoveryKey,faultKey,incidentKey,streamRecoveryKey,read,save,normalize,isDefaultConfig};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else global.ContinueConversationSettings=api;
 })(typeof window!=='undefined'?window:globalThis);
